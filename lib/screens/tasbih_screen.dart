@@ -1,21 +1,156 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+import 'package:speech_to_text/speech_to_text.dart';
 import '../state/settings_provider.dart';
 import '../theme/app_theme.dart';
 import '../widgets/motion.dart';
 
-class TasbihScreen extends StatelessWidget {
+class TasbihScreen extends StatefulWidget {
   const TasbihScreen({super.key});
 
-  static const _phrases = [
-    'سُبْحَانَ اللّٰهِ',
-    'اَلْحَمْدُ لِلّٰهِ',
-    'اَللّٰهُ أَكْبَرُ',
-    'لَا إِلٰهَ إِلَّا اللّٰهُ',
-    'أَسْتَغْفِرُ اللّٰهَ',
-    'لَا حَوْلَ وَلَا قُوَّةَ إِلَّا بِاللّٰهِ',
-  ];
+  @override
+  State<TasbihScreen> createState() => _TasbihScreenState();
+}
+
+class _TasbihScreenState extends State<TasbihScreen> {
+  final SpeechToText _speech = SpeechToText();
+  bool _speechAvailable = false;
+  bool _isListening = false;
+  String _currentDhikr = 'سُبْحَانَ اللّٰهِ';
+  String _lastRecognizedText = '';
+  int _processedMatches = 0;
+
+  static const _dhikrPatterns = <String, List<String>>{
+    'سُبْحَانَ اللّٰهِ': ['سبحان الله'],
+    'اَلْحَمْدُ لِلّٰهِ': ['الحمد لله', 'الحمدلله'],
+    'اَللّٰهُ أَكْبَرُ': ['الله اكبر'],
+    'أَسْتَغْفِرُ اللّٰهَ الْعَظِيمَ': ['استغفر الله العظيم', 'استغفر الله'],
+    'لَا إِلٰهَ إِلَّا اللّٰهُ': ['لا اله الا الله'],
+    'لَا حَوْلَ وَلَا قُوَّةَ إِلَّا بِاللّٰهِ': ['لا حول ولا قوه الا بالله'],
+  };
+
+  @override
+  void initState() {
+    super.initState();
+    _initSpeech();
+  }
+
+  Future<void> _initSpeech() async {
+    final available = await _speech.initialize(
+      onStatus: (status) {
+        if ((status == 'done' || status == 'notListening') && _isListening) {
+          _restartListening();
+        }
+      },
+      onError: (_) {
+        if (_isListening) {
+          Future.delayed(const Duration(milliseconds: 500), _restartListening);
+        }
+      },
+    );
+    if (mounted) {
+      setState(() => _speechAvailable = available);
+    }
+  }
+
+  Future<void> _toggleListening() async {
+    if (!_speechAvailable) {
+      await _initSpeech();
+      if (!_speechAvailable) return;
+    }
+
+    if (_isListening) {
+      setState(() => _isListening = false);
+      await _speech.stop();
+    } else {
+      setState(() {
+        _isListening = true;
+        _processedMatches = 0;
+        _lastRecognizedText = '';
+      });
+      await _startListeningSession();
+    }
+  }
+
+  Future<void> _startListeningSession() async {
+    if (!_isListening || !mounted) return;
+    _processedMatches = 0;
+
+    await _speech.listen(
+      localeId: 'ar-SA',
+      listenMode: ListenMode.dictation,
+      partialResults: true,
+      onResult: (result) {
+        if (!mounted || !_isListening) return;
+        _processSpokenText(result.recognizedWords);
+        if (result.finalResult) {
+          _processedMatches = 0;
+        }
+      },
+    );
+  }
+
+  Future<void> _restartListening() async {
+    if (!_isListening || !mounted) return;
+    await Future.delayed(const Duration(milliseconds: 200));
+    if (_isListening && !_speech.isListening) {
+      await _startListeningSession();
+    }
+  }
+
+  String _normalizeArabic(String input) {
+    return input
+        .replaceAll(RegExp(r'[\u064B-\u065F\u0670]'), '')
+        .replaceAll(RegExp(r'[أإآٱ]'), 'ا')
+        .replaceAll('ة', 'ه')
+        .replaceAll('ى', 'ي')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
+
+  void _processSpokenText(String rawText) {
+    final normalized = _normalizeArabic(rawText);
+    if (normalized.isEmpty) return;
+
+    setState(() => _lastRecognizedText = rawText);
+
+    int totalHits = 0;
+    String? detectedDhikr;
+
+    _dhikrPatterns.forEach((displayPhrase, keywords) {
+      for (final kw in keywords) {
+        final matches = RegExp(kw).allMatches(normalized).length;
+        if (matches > 0) {
+          totalHits += matches;
+          detectedDhikr = displayPhrase;
+        }
+      }
+    });
+
+    if (totalHits > _processedMatches && detectedDhikr != null) {
+      final newCounts = totalHits - _processedMatches;
+      _processedMatches = totalHits;
+
+      final settings = context.read<SettingsProvider>();
+      for (int i = 0; i < newCounts; i++) {
+        settings.bumpTasbih();
+      }
+
+      if (settings.hapticsEnabled) {
+        HapticFeedback.mediumImpact();
+      }
+
+      setState(() => _currentDhikr = detectedDhikr!);
+    }
+  }
+
+  @override
+  void dispose() {
+    _isListening = false;
+    _speech.stop();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -23,150 +158,150 @@ class TasbihScreen extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final target = s.tasbihTarget;
     final count = s.tasbihCount;
-    // Cycle through the phrases once per completed round, so the dhikr changes
-    // as the user works — the previous version keyed the phrase off the target
-    // and so never changed.
-    final phrase = _phrases[(count ~/ target) % _phrases.length];
     final progress = (count % target) / target;
     final done = count > 0 && count % target == 0;
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Tasbih Digital'),
+        title: const Text('المسبحة الصوتية'),
         actions: [
           IconButton(
             icon: const Icon(Icons.restart_alt_rounded),
-            tooltip: 'Reset',
+            tooltip: 'تصفير العداد',
             onPressed: () => s.resetTasbih(),
           ),
         ],
       ),
       body: Column(
         children: [
-          const SizedBox(height: 14),
+          const SizedBox(height: 18),
           AnimatedSwitcher(
             duration: Motion.med,
             child: Text(
-              phrase,
-              key: ValueKey(phrase),
-              style: const TextStyle(fontFamily: 'AmiriQuran', fontSize: 42, color: AppColors.emerald),
+              _currentDhikr,
+              key: ValueKey(_currentDhikr),
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontFamily: 'AmiriQuran',
+                fontSize: 40,
+                color: AppColors.emerald,
+              ),
             ),
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 8),
           Text(
-            done ? 'Putaran selesai — ketuk untuk lanjut' : 'Ketuk lingkaran untuk berdzikir',
-            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500, color: scheme.onSurface.withValues(alpha: 0.5)),
+            _isListening
+                ? 'جاري الاستماع... انطق الذكر ليتم عده تلقائياً'
+                : (done ? 'اكتملت الدورة — اضغط للمتابعة' : 'اضغط على الدائرة أو شغّل الميكروفون للذكر'),
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w500,
+              color: scheme.onSurface.withValues(alpha: 0.6),
+            ),
           ),
+          if (_isListening && _lastRecognizedText.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24),
+              child: Text(
+                'المسموع: $_lastRecognizedText',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 12, color: scheme.primary),
+              ),
+            ),
+          ],
           const Spacer(),
-                    Center(
-                      child: SizedBox(
-                        width: 282,
-                        height: 282,
-                        child: Stack(
-                          alignment: Alignment.center,
-                          children: [
-                            // Faint outer ring so the pad feels premium even when idle.
-                            Container(
-                              width: 282,
-                              height: 282,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                border: Border.all(color: scheme.primary.withValues(alpha: 0.14), width: 1),
-                              ),
-                            ),
-                            SizedBox(
-                              width: 282,
-                              height: 282,
-                              child: TweenAnimationBuilder<double>(
-                                tween: Tween(begin: 0, end: progress),
-                                duration: Motion.med,
-                                curve: Motion.curve,
-                                builder: (_, v, _) => CircularProgressIndicator(
-                                  value: v,
-                                  strokeWidth: 11,
-                                  backgroundColor: scheme.surfaceContainerHighest,
-                                  valueColor: const AlwaysStoppedAnimation(AppColors.gold),
-                                  strokeCap: StrokeCap.round,
-                                ),
-                              ),
-                            ),
-                            PressScale(
-                              scale: 0.94,
-                              onTap: () {
-                                if (s.hapticsEnabled) HapticFeedback.mediumImpact();
-                                // `bumpTasbih` notifies listeners; read the new count from
-                                // the provider afterwards instead of double-vibrating.
-                                s.bumpTasbih();
-                                final now = s.tasbihCount;
-                                if (now % s.tasbihTarget == 0) {
-                                  if (s.hapticsEnabled) HapticFeedback.heavyImpact();
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(content: Text('${s.tasbihTarget} kali selesai — Alhamdulillah')),
-                                  );
-                                }
-                              },
-                              child: Container(
-                                width: 224,
-                                height: 224,
-                                decoration: BoxDecoration(
-                                  gradient: Grad.emerald,
-                                  shape: BoxShape.circle,
-                                  boxShadow: [BoxShadow(color: AppColors.emerald.withValues(alpha: 0.42), blurRadius: 34, offset: const Offset(0, 14))],
-                                ),
-                                child: Column(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    AnimatedSwitcher(
-                                      duration: Motion.fast,
-                                      transitionBuilder: (child, anim) => ScaleTransition(scale: anim, child: FadeTransition(opacity: anim, child: child)),
-                                      child: Text(
-                                        '${s.tasbihCount}',
-                                        key: ValueKey(s.tasbihCount),
-                                        style: const TextStyle(color: Colors.white, fontSize: 70, fontWeight: FontWeight.w800, letterSpacing: -2.5),
-                                      ),
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Text('DARI ${s.tasbihTarget}', style: TextStyle(color: Colors.white.withValues(alpha: 0.7), fontSize: 10.5, fontWeight: FontWeight.w700, letterSpacing: 1.8)),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
+          Center(
+            child: SizedBox(
+              width: 282,
+              height: 282,
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  Container(
+                    width: 282,
+                    height: 282,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: scheme.primary.withValues(alpha: 0.14),
+                        width: 1,
                       ),
                     ),
-          const Spacer(),
-          Text('Target dzikir', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: scheme.onSurface.withValues(alpha: 0.7))),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 10,
-            children: [
-              for (final t in [33, 99, 100])
-                PressScale(
-                  onTap: () => s.setTasbihTarget(t),
-                  child: AnimatedContainer(
-                    duration: Motion.med,
-                    curve: Motion.curve,
-                    padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 11),
-                    decoration: BoxDecoration(
-                      gradient: s.tasbihTarget == t ? Grad.emeraldSoft : null,
-                      color: s.tasbihTarget == t ? null : scheme.surfaceContainerHighest.withValues(alpha: 0.6),
-                      borderRadius: BorderRadius.circular(30),
-                    ),
-                    child: Text('$t', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14, color: s.tasbihTarget == t ? Colors.white : scheme.onSurface)),
                   ),
-                ),
-            ],
+                  SizedBox(
+                    width: 282,
+                    height: 282,
+                    child: TweenAnimationBuilder<double>(
+                      tween: Tween(begin: 0, end: progress),
+                      duration: Motion.med,
+                      curve: Motion.curve,
+                      builder: (_, v, __) => CircularProgressIndicator(
+                        value: v,
+                        strokeWidth: 11,
+                        backgroundColor: scheme.surfaceContainerHighest,
+                        valueColor: const AlwaysStoppedAnimation(AppColors.gold),
+                        strokeCap: StrokeCap.round,
+                      ),
+                    ),
+                  ),
+                  PressScale(
+                    scale: 0.94,
+                    onTap: () {
+                      if (s.hapticsEnabled) HapticFeedback.mediumImpact();
+                      s.bumpTasbih();
+                    },
+                    child: Container(
+                      width: 230,
+                      height: 230,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: scheme.surfaceContainerLow,
+                      ),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Text(
+                            '$count',
+                            style: const TextStyle(
+                              fontSize: 64,
+                              fontWeight: FontWeight.w800,
+                              color: AppColors.emerald,
+                            ),
+                          ),
+                          Text(
+                            'الهدف: $target',
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: scheme.onSurface.withValues(alpha: 0.5),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
-          const SizedBox(height: 8),
-          SwitchListTile(
-            value: s.hapticsEnabled,
-            onChanged: s.setHaptics,
-            title: const Text('Getaran', style: TextStyle(fontWeight: FontWeight.w600)),
-            secondary: const Icon(Icons.vibration_rounded),
-            contentPadding: const EdgeInsets.symmetric(horizontal: 32),
+          const Spacer(),
+          Padding(
+            padding: const EdgeInsets.only(bottom: 36),
+            child: FilledButton.icon(
+              onPressed: _toggleListening,
+              style: FilledButton.styleFrom(
+                backgroundColor: _isListening ? Colors.red.shade600 : AppColors.emerald,
+                padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 14),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(30)),
+              ),
+              icon: Icon(_isListening ? Icons.mic_off_rounded : Icons.mic_rounded),
+              label: Text(
+                _isListening ? 'إيقاف الاستماع الصوتي' : 'تفعيل التسبيح بالصوت',
+                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+              ),
+            ),
           ),
-          const SizedBox(height: 20),
         ],
       ),
     );
