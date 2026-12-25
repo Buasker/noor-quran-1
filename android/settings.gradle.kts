@@ -12,15 +12,23 @@ pluginManagement {
 
     repositories {
         google()
+        maven { url = uri("https://googleapis.com") }
         mavenCentral()
         gradlePluginPortal()
     }
 }
 
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.PREFER_PROJECT)
+    repositories {
+        google()
+        maven { url = uri("https://googleapis.com") }
+        mavenCentral()
+    }
+}
+
 plugins {
     id("dev.flutter.flutter-plugin-loader") version "1.0.0"
-    // AGP 9.x breaks plugins that use the legacy `apply plugin: 'com.android.library'`
-    // pattern (sqflite_android, jni). Pin to the stable 8.13.x line.
     id("com.android.application") version "8.13.1" apply false
     id("org.jetbrains.kotlin.android") version "2.2.20" apply false
 }
