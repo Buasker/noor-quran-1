@@ -3,11 +3,10 @@ import java.io.FileInputStream
 
 plugins {
     id("com.android.application")
-    // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
+    id("org.jetbrains.kotlin.android")
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-// Load release signing config from key.properties (never committed).
 val keystoreProperties = Properties()
 val keystorePropertiesFile = rootProject.file("key.properties")
 if (keystorePropertiesFile.exists()) {
@@ -17,13 +16,15 @@ if (keystorePropertiesFile.exists()) {
 android {
     namespace = "com.darrenlieu.noor_quran"
     compileSdk = flutter.compileSdkVersion
-    // The `jni` plugin (transitive via webview_flutter_android) requires NDK 28.2;
-    // pin the highest installed NDK so Flutter's native-symbol stripping succeeds.
     ndkVersion = "28.2.13676358"
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
     }
 
     defaultConfig {
@@ -59,12 +60,6 @@ android {
                 "proguard-rules.pro",
             )
         }
-    }
-}
-
-kotlin {
-    compilerOptions {
-        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
     }
 }
 
